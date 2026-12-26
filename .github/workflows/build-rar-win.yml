@@ -1,0 +1,97 @@
+name: Compilar RAR CLI (Windows Artifact)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ master, main ]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v5
+
+      - name: Instalar Rust estable (1.89+ / MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Caché de dependencias Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Crear CLI envolvente (src/main.rs) usando la librería rar
+        shell: pwsh
+        run: |
+          @'
+          use std::env;
+          use std::process;
+
+          fn main() {
+              let args: Vec<String> = env::args().collect();
+              if args.len() < 3 {
+                  eprintln!("Uso:");
+                  eprintln!("  rar-cli.exe l <archivo.rar> [password]");
+                  eprintln!("  rar-cli.exe x <archivo.rar> <carpeta_destino> [password]");
+                  process::exit(1);
+              }
+
+              let modo = args[1].as_str();
+              let archivo = args[2].as_str();
+
+              match modo {
+                  "l" => {
+                      let pass = args.get(3).map(|s| s.as_str()).unwrap_or("");
+                      match rar::ArchiveReader::open(archivo, pass) {
+                          Ok(reader) => {
+                              for entry in reader.entries() {
+                                  println!("{:>12} bytes  {}", entry.size(), entry.name());
+                              }
+                          }
+                          Err(e) => {
+                              eprintln!("[ERROR] No se pudo listar el archivo: {:?}", e);
+                              process::exit(1);
+                          }
+                      }
+                  }
+                  "x" => {
+                      if args.len() < 4 {
+                          eprintln!("[ERROR] Falta la carpeta de destino.");
+                          process::exit(1);
+                      }
+                      let destino = args[3].as_str();
+                      let pass = args.get(4).map(|s| s.as_str()).unwrap_or("");
+                      match rar::Archive::extract_all(archivo, destino, pass) {
+                          Ok(_) => println!("[OK] Extraido correctamente en: {}", destino),
+                          Err(e) => {
+                              eprintln!("[ERROR] Fallo al extraer: {:?}", e);
+                              process::exit(1);
+                          }
+                      }
+                  }
+                  _ => {
+                      eprintln!("[ERROR] Comando no valido: '{}'. Usa 'l' (listar) o 'x' (extraer).", modo);
+                      process::exit(1);
+                  }
+              }
+          }
+          '@ | Set-Content -Path src/main.rs -Encoding UTF8
+
+          # Añade la entrada [[bin]] al Cargo.toml sin alterar la libreria existente
+          @'
+
+          [[bin]]
+          name = "rar-cli"
+          path = "src/main.rs"
+          '@ | Add-Content -Path Cargo.toml -Encoding UTF8
+
+      - name: Compilar rar-cli.exe en modo release
+        run: cargo build --release --bin rar-cli
+
+      - name: Subir rar-cli.exe solo como Artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: rar-cli-windows-x86_64
+          path: target/release/rar-cli.exe
+          retention-days: 30
